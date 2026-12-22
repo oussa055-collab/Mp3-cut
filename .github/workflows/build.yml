@@ -15,6 +15,6 @@ jobs:
         with:
           gradle-version: '8.7'
       - run: gradle assembleDebug
-      - run: gh release create v${{ github.run_number }} app/build/outputs/apk/debug/app-debug.apk --title "APK ${{ github.run_number }}" --notes ""
+      - run: gh release create v${{ github.run_number }}-${{ github.run_attempt }} app/build/outputs/apk/debug/app-debug.apk --title "APK ${{ github.run_number }}.${{ github.run_attempt }}" --notes ""
         env:
           GH_TOKEN: ${{ github.token }}
