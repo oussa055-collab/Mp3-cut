@@ -20,16 +20,23 @@ class MainActivity : Activity() {
     private lateinit var from: EditText
     private lateinit var to: EditText
     private lateinit var playBtn: Button
-    private var main: MediaPlayer? = null
-    private var clip: MediaPlayer? = null
+    private var player: MediaPlayer? = null
+    private var base = 0L
+    private var limitMs = 0L
+    private var chunkEndMs = 0L
+    private var pending = false
     private var name = "audio"
     private val handler = Handler(Looper.getMainLooper())
+    private val restart = Runnable { startAt(wave.playMs, limitMs) }
     private val tick = object : Runnable {
         override fun run() {
-            val p = main
-            if (p != null && p.isPlaying) {
-                wave.playMs = p.currentPosition.toLong()
-                wave.invalidate()
+            val p = player
+            if (p != null && !pending) {
+                val pos = base + p.currentPosition
+                if (pos >= limitMs) endPlay() else {
+                    wave.playMs = pos
+                    wave.invalidate()
+                }
             }
             updateClock()
             handler.postDelayed(this, 100)
@@ -55,14 +62,15 @@ class MainActivity : Activity() {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE).setType("audio/mpeg"), 1)
         })
-        clock = TextView(this).apply { textSize = 22f; text = "▶ 0:00.0 / 0:00.0" }
+        clock = TextView(this).apply { textSize = 22f; text = "⏸ 0:00.0 / 0:00.0" }
         add(clock)
         wave = WaveView(this)
         wave.onChange = { show() }
         wave.onSeek = { seek(it) }
         add(wave, 450)
         playBtn = btn("▶ Play") { togglePlay() }
-        row(btn("⏪ -5 ث") { skip(-5000) }, playBtn, btn("+5 ث ⏩") { skip(5000) })
+        row(btn("⏪ -5 ث") { seek(wave.playMs - 5000) }, playBtn,
+            btn("+5 ث ⏩") { seek(wave.playMs + 5000) })
         row(btn("خذ الوقت الحالي كبداية") { setFromNow(true) },
             btn("خذ الوقت الحالي كنهاية") { setFromNow(false) })
         add(TextView(this).apply { text = "البداية (دقيقة:ثانية)" })
@@ -72,7 +80,7 @@ class MainActivity : Activity() {
         to = EditText(this).apply { setSingleLine() }
         add(to)
         add(btn("✔ طبّق الوقت") { apply() })
-        add(btn("🎧 اسمع المقطع المختار / وقّف") { previewClip() })
+        add(btn("🎧 اسمع المقطع المختار / وقّف") { previewSel() })
         add(btn("💾 احفظ MP3 جديد") {
             if (apply()) startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE).setType("audio/mpeg")
@@ -98,9 +106,10 @@ class MainActivity : Activity() {
     }
 
     private fun updateClock() {
+        val on = player != null
+        playBtn.text = if (on) "⏸ وقّف" else "▶ Play"
         val m = wave.mp3 ?: return
-        val icon = if (main?.isPlaying == true) "▶" else "⏸"
-        clock.text = "$icon ${fmt(wave.playMs)} / ${fmt(m.durationMs)}"
+        clock.text = "${if (on) "▶" else "⏸"} ${fmt(wave.playMs)} / ${fmt(m.durationMs)}"
     }
 
     private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
@@ -118,25 +127,70 @@ class MainActivity : Activity() {
         return true
     }
 
-    private fun seek(ms: Long) {
+    private fun stopPlayer() {
+        handler.removeCallbacks(restart)
+        pending = false
+        player?.release()
+        player = null
+    }
+
+    private fun startAt(pos: Long, limit: Long) {
         val m = wave.mp3 ?: return
-        val t = ms.coerceIn(0, m.durationMs)
-        wave.playMs = t
-        main?.seekTo(t.toInt())
-        updateClock()
+        stopPlayer()
+        try {
+            val end = minOf(limit, pos + 600_000)
+            val f = File(cacheDir, "play.mp3")
+            f.outputStream().buffered().use { m.cut(pos, end, it) }
+            base = pos
+            limitMs = limit
+            chunkEndMs = end
+            wave.playMs = pos
+            player = MediaPlayer().apply {
+                setDataSource(f.path)
+                prepare()
+                setOnCompletionListener { mp -> handler.post { if (player === mp) onChunkDone() } }
+                start()
+            }
+        } catch (e: Exception) {
+            stopPlayer()
+            toast("خطأ: ${e.message}")
+        }
+    }
+
+    private fun onChunkDone() {
+        if (chunkEndMs < limitMs) startAt(chunkEndMs, limitMs) else endPlay()
+    }
+
+    private fun endPlay() {
+        val sel = limitMs < (wave.mp3?.durationMs ?: 0)
+        stopPlayer()
+        wave.playMs = if (sel) wave.start else 0
         wave.invalidate()
     }
 
-    private fun skip(d: Long) = seek(wave.playMs + d)
+    private fun seek(ms: Long) {
+        val m = wave.mp3 ?: run { toast("حلّ ملف قبل"); return }
+        wave.playMs = ms.coerceIn(0, m.durationMs)
+        updateClock()
+        wave.invalidate()
+        if (player != null) {
+            pending = true
+            handler.removeCallbacks(restart)
+            handler.postDelayed(restart, 250)
+        }
+    }
 
     private fun togglePlay() {
-        val p = main ?: run { toast("حلّ ملف قبل"); return }
-        if (p.isPlaying) p.pause() else {
-            stopClip()
-            if (wave.playMs >= (wave.mp3?.durationMs ?: 0) - 200) seek(0)
-            p.start()
-        }
-        playBtn.text = if (p.isPlaying) "⏸ وقّف" else "▶ Play"
+        val m = wave.mp3 ?: run { toast("حلّ ملف قبل"); return }
+        if (player != null) { stopPlayer(); return }
+        if (wave.playMs >= m.durationMs - 300) wave.playMs = 0
+        startAt(wave.playMs, m.durationMs)
+    }
+
+    private fun previewSel() {
+        val m = wave.mp3 ?: run { toast("حلّ ملف قبل"); return }
+        if (player != null && limitMs < m.durationMs) { stopPlayer(); return }
+        if (apply()) startAt(wave.start, wave.end)
     }
 
     private fun setFromNow(isStart: Boolean) {
@@ -153,79 +207,15 @@ class MainActivity : Activity() {
         wave.invalidate()
     }
 
-    private fun stopClip() { clip?.release(); clip = null }
-
-    private fun previewClip() {
-        if (clip != null) { stopClip(); return }
-        if (!apply()) return
-        main?.pause()
-        playBtn.text = "▶ Play"
-        try {
-            val f = File(cacheDir, "preview.mp3")
-            f.outputStream().buffered().use { wave.mp3!!.cut(wave.start, wave.end, it) }
-            clip = MediaPlayer().apply {
-                setDataSource(f.path); prepare(); start()
-                setOnCompletionListener { stopClip() }
-            }
-        } catch (e: Exception) { stopClip(); toast("ما نجمتش نقرا القطعة") }
-    }
-
     override fun onStop() {
         super.onStop()
-        main?.pause()
-        playBtn.text = "▶ Play"
-        stopClip()
+        stopPlayer()
     }
 
     override fun onDestroy() {
         super.onDestroy()
         handler.removeCallbacksAndMessages(null)
-        main?.release()
-        stopClip()
+        stopPlayer()
     }
 
-    override fun onActivityResult(req: Int, res: Int, i: Intent?) {
-        val uri: Uri = i?.data ?: return
-        if (res != RESULT_OK) return
-        if (req == 1) load(uri) else try {
-            val m = wave.mp3 ?: run { toast("عاود حلّ الملف"); return }
-            contentResolver.openOutputStream(uri, "wt")!!.buffered()
-                .use { m.cut(wave.start, wave.end, it) }
-            toast("تسجّل ✅")
-        } catch (e: Exception) { toast("مشكل في التسجيل") }
-    }
-
-    private fun load(uri: Uri) {
-        main?.release(); main = null
-        stopClip()
-        playBtn.text = "▶ Play"
-        title.text = "استنى شوية..."
-        contentResolver.query(uri, null, null, null, null)?.use {
-            if (it.moveToFirst())
-                name = it.getString(it.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME))
-                    .substringBeforeLast('.')
-        }
-        Thread {
-            val m = try {
-                Mp3(contentResolver.openInputStream(uri)!!.use { it.readBytes() })
-            } catch (e: Throwable) { null }
-            val p = try {
-                MediaPlayer().apply { setDataSource(this@MainActivity, uri); prepare() }
-            } catch (e: Throwable) { null }
-            runOnUiThread {
-                if (m == null || m.frames.isEmpty()) title.text = "الملف هذا ما تقراش"
-                else {
-                    wave.mp3 = m; wave.start = 0; wave.end = m.durationMs; wave.playMs = 0
-                    main = p?.apply {
-                        setOnCompletionListener {
-                            playBtn.text = "▶ Play"
-                            seek(0)
-                        }
-                    }
-                    title.text = "$name  (${fmt(m.durationMs)})"
-                    show(); wave.invalidate()
-                }
-            }
-        }.start()
-    }
-}
+    override fun onActivityResult(req:
