@@ -11,9 +11,11 @@ class WaveView(c: Context) : View(c) {
     var mp3: Mp3? = null
     var start = 0L
     var end = 0L
+    var playMs = 0L
     var onChange: () -> Unit = {}
+    var onSeek: (Long) -> Unit = {}
     private val paint = Paint()
-    private var dragStart = true
+    private var mode = 0 // 0 = تنقل في الصوت، 1 = علامة البداية، 2 = علامة النهاية
 
     override fun onDraw(c: Canvas) {
         c.drawColor(Color.rgb(25, 25, 35))
@@ -38,20 +40,31 @@ class WaveView(c: Context) : View(c) {
         paint.color = Color.YELLOW
         for (x in floatArrayOf(xs, xe)) {
             c.drawRect(x - 3, 0f, x + 3, height.toFloat(), paint)
-            c.drawCircle(x, height - 20f, 20f, paint)
+            c.drawCircle(x, height - 26f, 26f, paint)
         }
+        val xp = playMs.toFloat() / m.durationMs * w
+        paint.color = Color.RED
+        c.drawRect(xp - 2, 0f, xp + 2, height.toFloat(), paint)
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         val m = mp3 ?: return false
         val t = (e.x / width * m.durationMs).toLong().coerceIn(0, m.durationMs)
         if (e.action == MotionEvent.ACTION_DOWN) {
-            dragStart = Math.abs(t - start) < Math.abs(t - end)
             parent.requestDisallowInterceptTouchEvent(true)
+            val xs = start.toFloat() / m.durationMs * width
+            val xe = end.toFloat() / m.durationMs * width
+            val ds = Math.abs(e.x - xs)
+            val de = Math.abs(e.x - xe)
+            mode = if (e.y > height - 110 && minOf(ds, de) < 70) (if (ds <= de) 1 else 2) else 0
         }
-        if (dragStart) start = t.coerceAtMost(end) else end = t.coerceAtLeast(start)
+        when (mode) {
+            1 -> start = t.coerceAtMost(end)
+            2 -> end = t.coerceAtLeast(start)
+            else -> onSeek(t)
+        }
         invalidate()
-        onChange()
+        if (mode != 0) onChange()
         return true
     }
 }
